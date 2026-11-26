@@ -1,0 +1,16 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01
+#PBS -l place=excl
+#PBS -l walltime=00:20:00
+# Correctness test for 1..40 ranks (two nodes, 20 ranks each when full).
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+echo "nodes: $(sort -u "$PBS_NODEFILE" | tr '\n' ' ')"
+mpirun --version | head -1
+fail=0
+for np in $(seq 1 40); do
+    timeout 120 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -f "$PBS_NODEFILE" ./check || fail=1
+done
+echo "overall: $([ $fail -eq 0 ] && echo PASS || echo FAIL)"

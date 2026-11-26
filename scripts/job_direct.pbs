@@ -1,0 +1,31 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03
+#PBS -l place=excl
+#PBS -l walltime=00:40:00
+# Direct input/output (no whole-vector copies) against the rotated-copy form,
+# the library default and Intel's ring, on 4 nodes; then the correctness check
+# for p = 1 .. 40 on two nodes.
+BENCH_ARGS="-s 32768 -f 4 -S 8388608"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+MF=$(mktemp)
+for l in 4x20 4x10 4x1; do
+    head -n "${l%x*}" "$HOSTS" | sed "s/\$/:${l#*x}/" > "$MF"
+    np=$(( ${l%x*} * ${l#*x} ))
+    echo "# layout $l"
+    timeout 600 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native,halving-rr,halving-rr-rot,product,product-rot -g 131072,524288
+    echo "# layout $l exit $?"
+    echo "# layout $l ring"
+    timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_ADJUST_ALLREDUCE 8 -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native
+    echo "# layout $l ring exit $?"
+done
+head -n 2 "$HOSTS" | sed 's/$/:20/' > "$MF"
+for np in $(seq 1 40); do
+    timeout 120 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./check | tail -1
+done
+rm -f "$MF" "$HOSTS"

@@ -1,0 +1,19 @@
+#!/bin/bash
+#PBS -l select=2:ncpus=20:mpiprocs=20
+#PBS -l place=scatter:excl
+#PBS -l walltime=00:15:00
+# Exchange cost between pairs of ranks inside one node and across two nodes.
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+A=$(sort -u "$PBS_NODEFILE" | sed -n 1p)
+B=$(sort -u "$PBS_NODEFILE" | sed -n 2p)
+MF=$(mktemp)
+echo "# intra-node on $A"
+echo "$A:20" > "$MF"
+mpirun -genv I_MPI_FABRICS=shm:ofa -np 20 -machinefile "$MF" ./linkcost
+echo "# inter-node $A $B"
+printf '%s:20\n%s:20\n' "$A" "$B" > "$MF"
+mpirun -genv I_MPI_FABRICS=shm:ofa -np 40 -machinefile "$MF" ./linkcost
+rm -f "$MF"

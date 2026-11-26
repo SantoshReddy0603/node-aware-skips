@@ -1,0 +1,27 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03
+#PBS -l place=excl
+#PBS -l walltime=00:30:00
+# Segmented reduce-scatter rounds on 4 nodes: product skips with segment sizes 32 KiB .. 2 MiB
+# against the library default, Intel's ring (I_MPI_ADJUST_ALLREDUCE=8) and multi-lane.
+BENCH_ARGS="-s 32768 -f 4 -S 8388608"
+SEGS="32768,131072,524288,2097152"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+MF=$(mktemp)
+for l in 4x20 4x10 4x1; do
+    head -n "${l%x*}" "$HOSTS" | sed "s/\$/:${l#*x}/" > "$MF"
+    np=$(( ${l%x*} * ${l#*x} ))
+    echo "# layout $l"
+    timeout 600 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native,halving-rr,product,multilane -g $SEGS
+    echo "# layout $l exit $?"
+    echo "# layout $l ring"
+    timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_ADJUST_ALLREDUCE 8 -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native
+    echo "# layout $l ring exit $?"
+done
+rm -f "$MF" "$HOSTS"

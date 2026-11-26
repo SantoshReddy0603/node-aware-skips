@@ -1,0 +1,36 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04+1:ncpus=20:mpiprocs=20:host=compute05+1:ncpus=20:mpiprocs=20:host=compute06
+#PBS -l place=excl
+#PBS -l walltime=01:00:00
+# Baselines: every Intel MPI allreduce algorithm (I_MPI_ADJUST_ALLREDUCE=1..12,
+# rows named native-k) at 7x1, 7x10, 7x20; then product skips and multi-lane at
+# 7x20 under each shared-memory large-message transfer setting (I_MPI_SHM_LMT).
+BENCH_ARGS="-s 2 -f 4 -S 8388608"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+echo "# $(mpirun --version | head -1)"
+machinefile() { head -n "${1%x*}" "$HOSTS" | sed "s/\$/:${1#*x}/" > "$2"; }
+MF=$(mktemp)
+for l in 7x20 7x10 7x1; do
+    machinefile $l "$MF"
+    np=$(( ${l%x*} * ${l#*x} ))
+    echo "# layout $l alg 0"
+    timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native,product
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        echo "# layout $l alg $k"
+        timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_ADJUST_ALLREDUCE $k -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native
+        echo "# layout $l alg $k exit $?"
+    done
+done
+machinefile 7x20 "$MF"
+for lmt in shm direct off; do
+    echo "# layout 7x20 I_MPI_SHM_LMT=$lmt"
+    timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_SHM_LMT $lmt -genv BENCH_TAG lmt-$lmt -np 140 -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native,product,multilane
+    echo "# layout 7x20 I_MPI_SHM_LMT=$lmt exit $?"
+done
+rm -f "$MF" "$HOSTS"

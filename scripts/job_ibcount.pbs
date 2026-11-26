@@ -1,0 +1,43 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=40:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04+1:ncpus=40:mpiprocs=20:host=compute05
+#PBS -l place=excl
+#PBS -l walltime=00:30:00
+# Cross-check of the inter-node volume counted by the benchmark against the
+# InfiniBand hardware counter port_xmit_data (4-byte words, includes packet headers).
+# For each layout and algorithm one bench run at 16 MiB with -r 20 does
+# 1 library allreduce (reference) + 1 accounted call + 2+20/10 warm-up + 20 timed calls,
+# i.e. 25 calls of the algorithm. The counter is read on every node before and after,
+# and an idle interval of the same length gives the background traffic.
+LAYOUTS="6x20 6x17"
+ALGS="native halving-blk halving-rr product multilane"
+ELEMS=2097152
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+ONE=$(mktemp)
+sed 's/$/:1/' "$HOSTS" > "$ONE"
+NN=$(wc -l < "$HOSTS")
+# device names differ between nodes, so every port of every HCA is read and summed
+mpirun -genv I_MPI_FABRICS=shm:ofa -np "$NN" -machinefile "$ONE" sh -c \
+    'echo "# $(hostname): $(ls -d /sys/class/infiniband/*/ports/* | tr "\n" " ") xmit $(cat /sys/class/infiniband/*/ports/*/counters/port_xmit_data | tr "\n" " ")"'
+total() {   # sum of port_xmit_data over all nodes, in bytes
+    timeout 60 mpirun -genv I_MPI_FABRICS=shm:ofa -np "$NN" -machinefile "$ONE" sh -c 'cat /sys/class/infiniband/*/ports/*/counters/port_xmit_data' |
+        awk '{s += $1} END {printf "%.0f\n", s * 4}'
+}
+MF=$(mktemp)
+for l in $LAYOUTS; do
+    N=${l%x*}; n=${l#*x}; np=$((N * n))
+    head -n "$N" "$HOSTS" | sed "s/\$/:$n/" > "$MF"
+    for a in $ALGS; do
+        b0=$(total); t0=$(date +%s.%N)
+        out=$(timeout 300 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce -s $ELEMS -S $ELEMS -r 20 -a $a | grep "^CSV,$a,")
+        t1=$(date +%s.%N); b1=$(total)
+        i0=$(total); sleep "$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b - a}')"; i1=$(total)
+        echo "IB,$l,$a,$((b1 - b0)),$((i1 - i0)),$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b - a}'),$out"
+    done
+done
+rm -f "$MF" "$HOSTS" "$ONE"

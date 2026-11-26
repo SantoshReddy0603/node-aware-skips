@@ -1,0 +1,35 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=40:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04+1:ncpus=40:mpiprocs=20:host=compute05+1:ncpus=19:mpiprocs=19:host=compute06
+#PBS -l place=scatter
+#PBS -l walltime=01:00:00
+# Stage 3 measurements on 7 nodes without exclusive use of compute06, which holds a
+# long 1-core job of another user (compute07 cannot start processes). At most 17 ranks
+# per node, so 7x20 is left out; one core of compute06 runs the other job during the
+# measurements. compute00 and compute05 report 40 cpus, all requested so that no
+# other job lands there.
+# Every layout: library default, halving and product skips on the round-robin
+# numbering (direct and rotated-copy form), product with 128 KiB and 512 KiB segments,
+# multi-lane, and Intel's ring (I_MPI_ADJUST_ALLREDUCE=8) in a second run.
+LAYOUTS="7x17 7x10 7x4 7x1"
+BENCH_ARGS="-s 2 -f 4 -S 8388608"
+ALGS="native,halving-rr,product,product-rot,multilane"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+echo "# $(mpirun --version | head -1)"
+MF=$(mktemp)
+for l in $LAYOUTS; do
+    N=${l%x*}; n=${l#*x}; np=$((N * n))
+    head -n "$N" "$HOSTS" | sed "s/\$/:$n/" > "$MF"
+    echo "# layout $l"
+    timeout 900 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a $ALGS -g 131072,524288
+    echo "# layout $l exit $?"
+    echo "# layout $l ring"
+    timeout 600 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_ADJUST_ALLREDUCE 8 -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native
+    echo "# layout $l ring exit $?"
+done
+rm -f "$MF" "$HOSTS"

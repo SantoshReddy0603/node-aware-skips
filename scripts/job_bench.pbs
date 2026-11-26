@@ -1,0 +1,28 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04+1:ncpus=20:mpiprocs=20:host=compute05+1:ncpus=20:mpiprocs=20:host=compute06
+#PBS -l place=excl
+#PBS -l walltime=00:40:00
+# Allreduce benchmark over several nodes x ranks-per-node layouts.
+# compute07 is left out: mpirun cannot start processes there.
+LAYOUTS="7x20 4x20 5x20 7x1 7x4 7x10 7x17"
+BENCH_ARGS="-S 2097152"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+echo "# $(mpirun --version | head -1)"
+echo "# $(lscpu | grep 'Model name' | sed 's/  */ /g')"
+echo "# $(ibstat 2>/dev/null | grep -m1 Rate)"
+for l in $LAYOUTS; do
+    N=${l%x*}; n=${l#*x}
+    MF=$(mktemp)
+    head -n "$N" "$HOSTS" | sed "s/\$/:$n/" > "$MF"
+    echo "# layout $l"
+    timeout 480 mpirun -genv I_MPI_FABRICS=shm:ofa -np $((N * n)) -machinefile "$MF" ./bench_allreduce $BENCH_ARGS
+    echo "# layout $l exit $?"
+    rm -f "$MF"
+done
+rm -f "$HOSTS"

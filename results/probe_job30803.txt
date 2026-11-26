@@ -1,0 +1,18 @@
+first host: compute00.local  user: student3
+probe compute00.local rc=0 s -> compute00.local
+probe compute01.local rc=0 s -> compute01.local
+probe compute02.local rc=0 s -> compute02.local
+probe compute03.local rc=0 s -> compute03.local
+probe compute04.local rc=0 s -> compute04.local
+probe compute05.local rc=0 s -> compute05.local
+probe compute06.local rc=0 s -> compute06.local
+probe compute07.local rc=0 s -> [mpiexec@compute00.local] main (../../ui/mpich/mpiexec.c:1149): process manager error waiting for completion
+== 8 x 1, machinefile
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found
+/var/spool/pbs/mom_priv/jobs/30803.master.local.SC: line 19: bc: command not found

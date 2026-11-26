@@ -1,0 +1,37 @@
+#!/bin/bash
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute00+1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04+1:ncpus=20:mpiprocs=20:host=compute05+1:ncpus=20:mpiprocs=20:host=compute06
+#PBS -l place=excl
+#PBS -l walltime=01:00:00
+# Stage 3 measurements on 7 nodes (compute00..06; compute07 cannot start processes).
+# Every layout: library default, halving and product skips on the round-robin
+# numbering (direct and rotated-copy form), product with 128 KiB and 512 KiB segments,
+# multi-lane, and Intel's ring (I_MPI_ADJUST_ALLREDUCE=8) in a second run.
+# At 5x20 and 7x17 the sequences chosen by the fitted model are added (-l).
+LAYOUTS="7x20 7x17 7x10 7x4 7x1 6x1"
+BENCH_ARGS="-s 2 -f 4 -S 8388608"
+ALGS="native,halving-rr,product,product-rot,multilane"
+DIR=${TRAFF_DIR:-/home/student4/traff_skips}
+source /etc/profile.d/modules.sh 2>/dev/null
+module load intel-2018
+cd "$DIR" || exit 1
+HOSTS=$(mktemp)
+sort -u "$PBS_NODEFILE" > "$HOSTS"
+echo "# nodes: $(tr '\n' ' ' < "$HOSTS")"
+echo "# $(mpirun --version | head -1)"
+MF=$(mktemp)
+for l in $LAYOUTS; do
+    N=${l%x*}; n=${l#*x}; np=$((N * n))
+    head -n "$N" "$HOSTS" | sed "s/\$/:$n/" > "$MF"
+    case $l in
+        5x20) EXTRA="-l dp=rr:100,50,25,15,8,4,2,1 -l dp2=rr:100,60,30,15,8,4,2,1" ;;
+        7x17) EXTRA="-l dp=rr:119,63,32,16,8,4,2,1" ;;
+        *) EXTRA="" ;;
+    esac
+    echo "# layout $l"
+    timeout 900 mpirun -genv I_MPI_FABRICS=shm:ofa -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a $ALGS -g 131072,524288 $EXTRA
+    echo "# layout $l exit $?"
+    echo "# layout $l ring"
+    timeout 600 mpirun -genv I_MPI_FABRICS=shm:ofa -genv I_MPI_ADJUST_ALLREDUCE 8 -np $np -machinefile "$MF" ./bench_allreduce $BENCH_ARGS -a native
+    echo "# layout $l ring exit $?"
+done
+rm -f "$MF" "$HOSTS"

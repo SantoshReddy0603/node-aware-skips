@@ -1,0 +1,10 @@
+check
+bench_allreduce
+linkcost
+*.o
+__pycache__/
+*.pyc
+.vscode/
+.build/
+.claude/
+CLAUDE.md
