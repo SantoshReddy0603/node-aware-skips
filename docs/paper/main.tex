@@ -1,0 +1,220 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% 7$\times$20 = 7 nodes with 20 ranks each
+\newcommand{\lay}[2]{#1$\times$#2}
+\newcommand{\X}{$\times$}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{6pt plus 2pt minus 2pt}
+
+\begin{document}
+
+\title{Node-Aware Skip Sequences for Round-Optimal\\ Allreduce on Multi-Core Clusters}
+
+\author{\IEEEauthorblockN{S Venkat Santosh Reddy}
+\IEEEauthorblockA{International Institute of Information Technology Bangalore, India\\
+Venkat.Santosh@iiitb.ac.in}}
+
+\maketitle
+
+\begin{abstract}
+Tr\"aff's circulant reduce-scatter and allreduce meet both lower bounds,
+$\lceil\log_2 p\rceil$ rounds and $p-1$ blocks per process, for any $p$, but
+leave the skip sequence open and were tested with one process per node. On
+4--7 nodes with up to 20 ranks each, halving skips send the largest rounds
+across the network, and the algorithm is 3.7\X{} slower than Intel MPI at
+16\,MiB.
+Product skips with round-robin rank numbering keep one circulant schedule
+with $p-1$ blocks and at most one extra round, but only $N-1$ blocks per
+process leave a node, the lower bound; InfiniBand counters agree within 2\%.
+With in-place buffers and segmented rounds, a 64\,MiB allreduce is
+1.34--1.38\X{} faster than the best Intel MPI algorithm on full nodes and
+1.14--1.52\X{} with one rank per node; below 16\,MiB the library stays faster.
+\end{abstract}
+
+\section{Introduction}
+Allreduce is a reduce-scatter followed by an allgather. With one send and one
+receive per round, each phase needs $\lceil\log_2 p\rceil$ rounds and $p-1$
+of $p$ blocks sent per process; recursive halving meets both only for powers
+of two, the ring needs $p-1$ rounds \cite{thakur05,patarasuk09}. Tr\"aff's
+algorithm \cite{traff25} meets both for every $p$ with skips
+$p=s_0>\dots>s_q=1$, $s_{k-1}\le 2s_k$: in round $k$ a process sends the
+$s_{k-1}-s_k$ partial sums for ranks $s_k$ to $s_{k-1}-1$ ahead of it to rank
+$+s_k$; the allgather reverses the rounds. Halving,
+$s_k=\lceil s_{k-1}/2\rceil$, is round-optimal.
+
+\textbf{Limitation of the state of the art.} Which skips work best is left
+open \cite{traff25}, and the experiments use one process per node. Here 20
+ranks share one adapter; with all exchanging, a pair pays 6.0\,ns/B between
+nodes and 0.61 inside one. Halving puts the largest rounds on the longest
+skips, which with block numbering cross the network: at \lay{7}{20}, 125.8 of
+139 blocks per process. Node-aware designs (multi-lane \cite{traff20}, DPML
+\cite{bayatpour17}, HAN \cite{luo20}, \cite{bienz19}, CHiArA
+\cite{guerrini26}) split allreduce into intra- and inter-node phases with
+different algorithms; none chooses the skips of a circulant schedule.
+
+\textbf{Approach and questions.} We keep Tr\"aff's single schedule, choose
+its skips and rank numbering from the node structure, and ask: (Q1) does the
+paper's advantage over the MPI library reproduce with one rank per node;
+(Q2) how much does flat halving lose on full nodes, and why; (Q3) do
+node-aware skips beat the best library algorithm and multi-lane, and where
+not? Our code is at \url{https://github.com/SantoshReddy0603/node-aware-skips}.
+
+\textbf{Limitations.} At most 7 nodes (the eighth does not accept MPI
+launches), Intel MPI 2018 only, commutative operators, \texttt{double} sums;
+the gains hold for large vectors.
+
+\section{Design}
+
+\textbf{(a) Round-robin numbering} (Fig.~\ref{fig:design}). With $N$ nodes of $n$ ranks, rank
+$v=\mathit{local}\cdot N+\mathit{node}$, so $v$ and $v+s$ share a node iff
+$N\mid s$. Alone this helps only when halving skips happen to be multiples of
+$N$: at \lay{6}{17} none of $51,26,13,7,4,2,1$ is, and all 101 blocks per
+process cross nodes.
+
+\textbf{(b) Product skips:} $N\cdot H(n)$, the halving sequence of $n$ times
+$N$, then $H(N)$ without its leading $N$ (\lay{7}{20}:
+$140\,70\,35\,21\,14\,7\,|\,4\,2\,1$). Every offset $0<i<p$ is a sum of
+distinct skips, the paper's validity condition, and each process still sends
+$p-1$ blocks per phase in $\lceil\log_2 n\rceil+\lceil\log_2
+N\rceil\le\lceil\log_2 p\rceil+1$ rounds. The first part stays inside nodes;
+the second sends $N-1$ blocks across, the minimum, as each result needs data
+from $N-1$ other nodes.
+
+\textbf{(c) Direct input/output, segments.} A simple version copies the
+vector into a rotated buffer, so that block ranges are contiguous, and the
+result back. We send the first round from the input and receive the last
+allgather rounds into the output; a range wraps at most once and both
+partners cut it at the same place. Reduce-scatter rounds can be sent in
+512\,KiB segments, reducing one while the next arrives.
+
+\textbf{Compared options.} Intel MPI's default and its ring (from 1\,MiB up the
+fastest of its 12 algorithms at \lay{7}{1} and \lay{7}{10}, within 8\% at \lay{7}{20}); multi-lane \cite{traff20} from library
+collectives on node and lane communicators; halving with block and
+round-robin (rr) numbering; product skips with copies, direct, and direct
+with segments; skips from a dynamic program over a fitted cost model.
+
+\section{Evaluation}
+\textbf{Testbed.} 7 nodes of 2\X10-core Xeon E5-2630\,v4, 128\,GB, 40\,Gb/s
+InfiniBand; Intel MPI 2018.2 (\texttt{shm:ofa}), \texttt{-O3}. Time: median
+over repetitions of the slowest rank, 16\,B--64\,MiB, exclusive nodes. Each
+layout ran in two jobs (within 14\% at 16 and 64\,MiB); we report the median of job medians.
+\lay{7}{17} and \lay{7}{1} add two jobs with one node shared with another
+user's single-core job (within 7\%).
+
+\textbf{Correctness.} Against \texttt{MPI\_Allreduce} and
+\texttt{MPI\_Reduce\_scatter}, $p=1$--40 on two nodes, all skip lists, node
+splits, buffer forms and segment sizes: 129\,860 cases, no failures.
+
+\begin{table}[t]
+\caption{Allreduce of 64\,MiB (ms, median of job medians);\\ Speedup: best Intel (default or ring) over +seg.}
+\label{tab:main}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & Best & Multi- & Halving & \multicolumn{3}{c}{Product skips, rr} & \\
+\cmidrule(lr){5-7}
+Layout & Intel & lane & rr & copies & direct & +seg. & Speedup\\
+\midrule
+\lay{4}{20} & 239 & 214 & 294 & 281 & 186 & \textbf{174} & 1.38\X\\
+\lay{5}{20} & 238 & 220 & 294 & 280 & 191 & \textbf{178} & 1.34\X\\
+\lay{6}{20} & 244 & 219 & 297 & 287 & 188 & \textbf{176} & 1.38\X\\
+\lay{7}{20} & 230 & 219 & 298 & 287 & 194 & \textbf{171} & 1.35\X\\
+\lay{6}{17} & 145 & 164 & 690 & 234 & 166 & \textbf{141} & 1.02\X\\
+\lay{6}{10} & 130 & 182 & 237 & 166 & 131 & \textbf{119} & 1.09\X\\
+\lay{6}{4} & 123 & 168 & 114 & 141 & 114 & \textbf{110} & 1.12\X\\
+\midrule
+\lay{4}{1} & 80.9 & 142 & 69.5 & 83.3 & 69.4 & \textbf{60.2} & 1.35\X\\
+\lay{5}{1} & 82.7 & 226 & 64.6 & 76.0 & 64.5 & \textbf{54.4} & 1.52\X\\
+\lay{6}{1} & 82.6 & 221 & 75.6 & 90.1 & 75.4 & \textbf{72.3} & 1.14\X\\
+\lay{7}{1} & 83.4 & 235 & 72.9 & 83.9 & 72.9 & \textbf{61.7} & 1.35\X\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_design.pdf}
+\caption{(a) Two nodes of four ranks, skips 8\,4\,2\,1: with block numbering
+the 4-block round crosses nodes; with round-robin numbering skips 4 and 2 stay
+inside, only skip 1 crosses. (b) Blocks per process and round at \lay{7}{20}
+(model): product skips send only $N-1=6$ across.}
+\label{fig:design}
+\end{figure*}
+
+\begin{figure*}[b]
+\centering
+\includegraphics[width=\textwidth]{fig_results.pdf}
+\caption{Results on 6 nodes, two jobs. (a) Time over best Intel, \lay{6}{20}. (b) Speedup over best Intel, 64\,MiB. (c) Inter-node blocks per process (model). (d) IB counters vs.\ model, 16\,MiB.}
+\label{fig:results}
+\end{figure*}
+
+\textbf{Q1: One rank per node (Table~\ref{tab:main}).} Every skip list is
+node-friendly here; ours is 1.14--1.52\X{} faster than the best Intel
+algorithm at 64\,MiB, as the original paper reports.
+
+\textbf{Q2: Flat halving on full nodes.} At \lay{7}{20} and 16\,MiB, halving
+with block numbering takes 234\,ms against 63\,ms for Intel's default
+(3.7\X); with rr numbering it is still the slowest option at \lay{6}{17} (Table~\ref{tab:main}, Fig.~\ref{fig:results}b,c). Counters
+match the model (Fig.~\ref{fig:results}d): per node and call at \lay{6}{20},
+halving sends 567\,MiB (model 561), rr halving 157 (155), product 27.2 (26.7).
+
+\textbf{Q3: Product skips against the library.} Minimal traffic alone was
+not enough: with the copies, product skips took 281\,ms at \lay{4}{20},
+64\,MiB (Intel 239); direct buffers cut this to 186\,ms and segments to 174.
+On full nodes ours is 1.34--1.38\X{} faster than the best Intel algorithm
+(\lay{7}{20}: 171 vs.\ 230\,ms) and 1.23--1.28\X{} faster than multi-lane,
+which sends the same inter-node bytes; at 4 and 10 ranks per node,
+1.08--1.14\X.
+
+\textbf{Where it does not win.} With 17 ranks per node the library is
+1.7\X{} faster than with 20; it ties with ours at 64\,MiB (1.01--1.02\X) and
+leads 1.17\X{} at 16\,MiB. At 1\,MiB Intel's ring is 1.2--1.6\X{} faster
+(all but \lay{7}{1}), up to 4\,KiB its default up to 2.8\X{}
+(Fig.~\ref{fig:results}a): every round pays the latency.
+
+\textbf{Cost-model skips (negative result).} A fitted
+$T=\alpha R+\beta_{\mathit{inter}}I+\beta_{\mathit{intra}}A+\mu M$ (median
+error 9--16\%) picks a list with one round fewer at \lay{5}{20} and predicts
+up to 12\% gain at ${\le}1$\,KiB; measured, it is 2--12\% slower up to 16\,KiB.
+
+\section{Conclusion and Future Work}
+Halving skips lose the one-rank-per-node advantage on full nodes. Product
+skips with rr numbering stay optimal with the minimum $N-1$ inter-node
+blocks and give 1.34--1.38\X{} over Intel's best at 64\,MiB. Next: switching to the library
+below 16\,MiB, socket-level skips and shared-memory lanes.
+
+\begin{thebibliography}{9}
+\footnotesize
+\bibitem{traff25} J. L. Tr\"aff, ``Optimal, non-pipelined reduce-scatter
+and allreduce algorithms,'' \emph{ACM Trans. Parallel Comput.}, vol.~12,
+no.~4, 2025; arXiv:2410.14234.
+\bibitem{thakur05} R. Thakur, R. Rabenseifner, and W. Gropp, ``Optimization
+of collective communication operations in MPICH,'' \emph{Int. J. High
+Perform. Comput. Appl.}, vol.~19, 2005.
+\bibitem{patarasuk09} P. Patarasuk and X. Yuan, ``Bandwidth optimal
+all-reduce algorithms for clusters of workstations,'' \emph{J. Parallel
+Distrib. Comput.}, vol.~69, no.~2, 2009.
+\bibitem{traff20} J. L. Tr\"aff and S. Hunold, ``Decomposing MPI collectives
+for exploiting multi-lane communication,'' in \emph{Proc. IEEE CLUSTER},
+2020.
+\bibitem{bayatpour17} M. Bayatpour \emph{et al.}, ``Scalable reduction collectives with data partitioning-based
+multi-leader design,'' in \emph{Proc. SC'17}.
+\bibitem{luo20} X. Luo \emph{et al.}, ``HAN: A hierarchical autotuned
+collective communication framework,'' in \emph{Proc. IEEE CLUSTER}, 2020.
+\bibitem{bienz19} A. Bienz, L. N. Olson, and W. D. Gropp, ``Node-aware
+improvements to allreduce,'' in \emph{Proc. ExaMPI Workshop at SC}, 2019.
+\bibitem{guerrini26} V. Guerrini \emph{et al.}, ``Configurable and
+hierarchical allreduce,'' arXiv:2608.02884, 2026.
+\end{thebibliography}
+
+\end{document}
